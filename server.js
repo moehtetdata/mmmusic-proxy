@@ -1,18 +1,85 @@
 // mmmusic-proxy — tiny relay so the MM Music site + editor can reach the
 // Google Apps Script backend even when the phone's network can't reach
 // script.google.com directly. Zero dependencies, Node >= 18.
-// It forwards every request to the Apps Script exec URL and returns the
-// JSON response with CORS headers. No secrets are stored here: the exec URL
-// is the same public endpoint the site already calls from the browser, and
-// the editor password (API key) is only ever passed through, never stored.
+//
+// It also streams Drive audio (/audio?id=<driveFileId>) so songs play on
+// connections where drive.google.com itself is blocked or too slow (the
+// user's VPN). Audio is served in small Range chunks (max 1 MB per
+// response) so a slow client never hits Vercel's function time limit;
+// the browser's <audio> element fetches the next chunk as needed.
+// No secrets are stored here: the exec URL is the same public endpoint
+// the site already calls from the browser, and the editor password
+// (API key) is only ever passed through, never stored.
 const http = require('http');
 
 const EXEC_URL = 'https://script.google.com/macros/s/AKfycbwpdsp9-uHG9bETjofJvoKjC2aeMF9YzT1GDtxxv-KX3t3MIUK9xq2yrE40YQjLT31I/exec';
+const CHUNK_MAX = 262144; // 256 KB per audio response — small enough that
+// even a very slow client finishes inside Vercel's function time limit
 
 function cors(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range');
+}
+
+function driveId(s) {
+  s = String(s || '').trim();
+  var m = s.match(/\/file\/d\/([A-Za-z0-9_-]+)/) || s.match(/[?&]id=([A-Za-z0-9_-]+)/);
+  if (m) return m[1];
+  if (/^[A-Za-z0-9_-]{10,}$/.test(s)) return s;
+  return '';
+}
+
+async function handleAudio(req, res, u) {
+  var id = driveId(u.searchParams.get('id') || u.searchParams.get('file'));
+  if (!id) {
+    cors(res);
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: false, error: 'missing id' }));
+  }
+  // Parse the client's Range header; clamp to one small chunk so a slow
+  // client finishes inside the function's time limit.
+  var start = 0, end = CHUNK_MAX - 1, hasRange = false;
+  var rh = req.headers.range || '';
+  var m = rh.match(/bytes=(\d*)-(\d*)/);
+  if (m) {
+    hasRange = true;
+    if (m[1] !== '') start = parseInt(m[1], 10);
+    if (m[2] !== '') end = parseInt(m[2], 10);
+  }
+  if (end - start + 1 > CHUNK_MAX) end = start + CHUNK_MAX - 1;
+  var rangeHdr = 'bytes=' + start + '-' + end;
+  try {
+    var r = await fetch('https://drive.google.com/uc?export=download&id=' + id, {
+      headers: { Range: rangeHdr },
+      redirect: 'follow',
+    });
+    var buf = Buffer.from(await r.arrayBuffer());
+    var total = null;
+    var cr = r.headers.get('content-range') || '';
+    var tm = cr.match(/\/(\d+)/);
+    if (tm) total = parseInt(tm[1], 10);
+    var ctype = r.headers.get('content-type') || 'audio/mpeg';
+    cors(res);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Type', ctype);
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    if (r.status === 206 && total !== null) {
+      res.setHeader('Content-Range', 'bytes ' + start + '-' + (start + buf.length - 1) + '/' + total);
+      res.setHeader('Content-Length', buf.length);
+      res.writeHead(206);
+    } else {
+      // Drive answered without a range (small file or no range support):
+      // serve what we got as a complete response.
+      res.setHeader('Content-Length', buf.length);
+      res.writeHead(200);
+    }
+    return res.end(buf);
+  } catch (e) {
+    cors(res);
+    res.writeHead(502, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: false, error: 'audio failed: ' + (e && e.message) }));
+  }
 }
 
 const server = http.createServer(async (req, res) => {
@@ -28,6 +95,10 @@ const server = http.createServer(async (req, res) => {
     cors(res);
     res.writeHead(200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({ ok: true, api: 'mmmusic-proxy' }));
+  }
+
+  if (u.pathname === '/audio' && req.method === 'GET') {
+    return handleAudio(req, res, u);
   }
 
   try {
