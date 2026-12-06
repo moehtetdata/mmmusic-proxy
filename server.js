@@ -45,8 +45,14 @@ async function handleAudio(req, res, u) {
   if (m) {
     hasRange = true;
     if (m[1] !== '') start = parseInt(m[1], 10);
-    if (m[2] !== '') end = parseInt(m[2], 10);
+    if (m[2] !== '') {
+      end = parseInt(m[2], 10);
+    } else {
+      // Open-ended range (e.g. "bytes=262144-"): serve one chunk from start.
+      end = start + CHUNK_MAX - 1;
+    }
   }
+  if (end < start) end = start + CHUNK_MAX - 1;
   if (end - start + 1 > CHUNK_MAX) end = start + CHUNK_MAX - 1;
   var rangeHdr = 'bytes=' + start + '-' + end;
   try {
