@@ -55,11 +55,20 @@ async function handleAudio(req, res, u) {
       redirect: 'follow',
     });
     var buf = Buffer.from(await r.arrayBuffer());
+    var ctype = r.headers.get('content-type') || 'audio/mpeg';
+    if (/^text\/html/i.test(ctype)) {
+      // Drive returned a sign-in page: the file is private (not shared
+      // "Anyone with the link"). Answer 403 + no-store so the browser
+      // never caches the sign-in page as if it were audio.
+      cors(res);
+      res.setHeader('Cache-Control', 'no-store');
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: false, error: 'file not shared publicly' }));
+    }
     var total = null;
     var cr = r.headers.get('content-range') || '';
     var tm = cr.match(/\/(\d+)/);
     if (tm) total = parseInt(tm[1], 10);
-    var ctype = r.headers.get('content-type') || 'audio/mpeg';
     cors(res);
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Content-Type', ctype);
