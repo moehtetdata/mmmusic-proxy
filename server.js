@@ -73,7 +73,8 @@ async function handleNotify(req, res) {
     url: '/',
   });
   try {
-    const r = await fetch(EXEC_URL + '?action=listSubs', { redirect: 'follow' });
+    const key = process.env.MM_EDIT_KEY ? ('&key=' + encodeURIComponent(process.env.MM_EDIT_KEY)) : '';
+    const r = await fetch(EXEC_URL + '?action=listSubs' + key, { redirect: 'follow' });
     const d = await r.json();
     const subs = (d && d.ok && Array.isArray(d.subs)) ? d.subs : [];
     let sent = 0, failed = 0;
