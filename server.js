@@ -93,6 +93,32 @@ async function handleNotify(req, res) {
   }
 }
 
+/* ---------- YouTube search (key stays server-side) ---------- */
+async function handleYtSearch(req, res) {
+  cors(res);
+  const key = process.env.YT_API_KEY;
+  if (!key) {
+    res.writeHead(503, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: false, error: 'yt not configured' }));
+  }
+  const u = new URL(req.url, 'http://localhost');
+  const q = (u.searchParams.get('q') || '').trim();
+  if (q.length < 2) {
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: false, error: 'query too short' }));
+  }
+  try {
+    const api = 'https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&maxResults=50&q=' + encodeURIComponent(q) + '&key=' + encodeURIComponent(key);
+    const r = await fetch(api);
+    const text = await r.text();
+    res.writeHead(r.status, { 'Content-Type': 'application/json' });
+    return res.end(text);
+  } catch (e) {
+    res.writeHead(502, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: false, error: 'yt search failed: ' + (e && e.message) }));
+  }
+}
+
 function cors(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -199,6 +225,10 @@ const server = http.createServer(async (req, res) => {
 
   if (u.pathname === '/api/notify' && req.method === 'POST') {
     return handleNotify(req, res);
+  }
+
+  if (u.pathname === '/api/yt-search' && req.method === 'GET') {
+    return handleYtSearch(req, res);
   }
 
   try {
