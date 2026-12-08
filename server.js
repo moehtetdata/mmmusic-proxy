@@ -16,6 +16,82 @@ const EXEC_URL = 'https://script.google.com/macros/s/AKfycbwpdsp9-uHG9bETjofJvoK
 const CHUNK_MAX = 262144; // 256 KB per audio response — small enough that
 // even a very slow client finishes inside Vercel's function time limit
 
+/* ---------- Web Push (new-song notifications) ---------- */
+let webpush = null;
+try {
+  webpush = require('web-push');
+  if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
+    webpush.setVapidDetails(
+      'mailto:juniormoexx@gmail.com',
+      process.env.VAPID_PUBLIC_KEY,
+      process.env.VAPID_PRIVATE_KEY
+    );
+  }
+} catch (e) { webpush = null; }
+
+async function readBody(req) {
+  const chunks = [];
+  for await (const c of req) chunks.push(c);
+  return Buffer.concat(chunks).toString();
+}
+
+async function handleSubscribe(req, res) {
+  try {
+    const sub = JSON.parse(await readBody(req));
+    if (!sub || !sub.endpoint) throw new Error('bad subscription');
+    // Save the subscription in the Sheet via Apps Script (doPost action=subscribe).
+    const r = await fetch(EXEC_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'subscribe', sub: sub }),
+      redirect: 'follow',
+    });
+    const ok = r.ok;
+    cors(res);
+    res.writeHead(ok ? 200 : 502, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: ok }));
+  } catch (e) {
+    cors(res);
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: false, error: String(e && e.message || e) }));
+  }
+}
+
+async function handleNotify(req, res) {
+  cors(res);
+  if (!webpush || !process.env.VAPID_PRIVATE_KEY) {
+    res.writeHead(503, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: false, error: 'push not configured' }));
+  }
+  let info = {};
+  try { info = JSON.parse(await readBody(req)); } catch (e) {}
+  const title = String(info.title || 'MM Music');
+  const artist = String(info.artist || '');
+  const payload = JSON.stringify({
+    title: '🎵 ' + title,
+    body: artist ? (artist + ' — သီချင်းအသစ် ရောက်ပြီ!') : 'သီချင်းအသစ် ရောက်ပြီ!',
+    url: '/',
+  });
+  try {
+    const r = await fetch(EXEC_URL + '?action=listSubs', { redirect: 'follow' });
+    const d = await r.json();
+    const subs = (d && d.ok && Array.isArray(d.subs)) ? d.subs : [];
+    let sent = 0, failed = 0;
+    await Promise.all(subs.map(async (s) => {
+      try {
+        const sub = (typeof s === 'string') ? JSON.parse(s) : s;
+        await webpush.sendNotification(sub, payload);
+        sent++;
+      } catch (e) { failed++; }
+    }));
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: true, sent: sent, failed: failed, total: subs.length }));
+  } catch (e) {
+    res.writeHead(502, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ ok: false, error: String(e && e.message || e) }));
+  }
+}
+
 function cors(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -114,6 +190,14 @@ const server = http.createServer(async (req, res) => {
 
   if (u.pathname === '/audio' && req.method === 'GET') {
     return handleAudio(req, res, u);
+  }
+
+  if (u.pathname === '/api/subscribe' && req.method === 'POST') {
+    return handleSubscribe(req, res);
+  }
+
+  if (u.pathname === '/api/notify' && req.method === 'POST') {
+    return handleNotify(req, res);
   }
 
   try {
